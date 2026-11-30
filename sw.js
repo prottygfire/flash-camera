@@ -1,5 +1,5 @@
 // 只快取本站程式檔；使用者照片不經過這裡。改任何檔案都要改 VERSION。
-const VERSION = 'flash-755058c884';
+const VERSION = 'flash-1bd6d591aa';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'filter.js', 'util.js', 'segment.js',
   'manifest.json', 'icon-192.png', 'icon-512.png',

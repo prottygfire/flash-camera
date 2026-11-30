@@ -1,5 +1,6 @@
-// 純像素處理，不碰 DOM。係數集中在這裡，校準時調整。
-export const DEFAULTS = { strength: 1, subject: 0.5, background: 0.5, smooth: 0.4, warmth: 0 };
+// 純像素處理，不碰 DOM。係數依公開的閃光燈濾鏡前後對照量測（2026-11-30）：
+// 人物提亮、暗部抬升、去黃變白皙；背景亮度大致不動；沒有暗角與顆粒。
+export const DEFAULTS = { strength: 1, subject: 0.5, background: 0, smooth: 0.5, warmth: 0 };
 
 const radiusFor = (w, h, ratio) => Math.max(1, Math.round(Math.max(w, h) * ratio));
 const luma = (r, g, b) => 0.299 * r + 0.587 * g + 0.114 * b;
@@ -63,7 +64,22 @@ const isSkin = (r, g, b) => {
   return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
 };
 
-export function applyFilter(src, mask, params, seed = 1) {
+// 膚色偏黃的程度決定去黃量：目標紅藍比 1.30，只往冷調修，最多修到 0.55。
+// 增益整體再正規化，讓去黃不改變膚色亮度（亮度由明暗曲線決定）
+function whiteBalance(data, mask) {
+  let r = 0, g = 0, b = 0;
+  for (let p = 0; p < mask.length; p++) {
+    const i = p * 4;
+    if (mask[p] > 0.5 && isSkin(data[i], data[i + 1], data[i + 2])) { r += data[i]; g += data[i + 1]; b += data[i + 2]; }
+  }
+  if (!r || !b) return [1, 1, 1];
+  const c = Math.min(1, Math.max(0.55, Math.pow((1.3 * b) / r, 0.85)));
+  const gains = [Math.pow(c, 0.6), Math.pow(c, 0.35), 1];
+  const keep = luma(r, g, b) / luma(r * gains[0], g * gains[1], b * gains[2]);
+  return gains.map((k) => k * keep);
+}
+
+export function applyFilter(src, mask, params) {
   const { data, width: w, height: h } = src;
   const { strength, subject, background, smooth, warmth } = params;
   const out = new Uint8ClampedArray(data);
@@ -73,25 +89,31 @@ export function applyFilter(src, mask, params, seed = 1) {
   const n = w * h;
   const ch = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
 
-  // 1–3：閃光明暗、色溫、彩度。明暗曲線先查表（mask 分 256 級 × 色階 256），避免逐像素 pow
+  // 1–3：閃光明暗、去黃、色溫。明暗曲線先查表（mask 分 256 級 × 色階 256），避免逐像素 pow
   const curve = new Float32Array(256 * 256);
   for (let level = 0; level < (mask ? 256 : 1); level++) {
     const m = level / 255;
-    const gain = mask ? 1 + 0.45 * subject * m : 1.1;
-    const dim = mask ? 1 - 0.5 * background * (1 - m) : 1;
-    for (let v = 0; v < 256; v++) curve[level * 256 + v] = (1 - Math.pow(1 - v / 255, gain)) * dim;
+    const gain = mask ? 1 + 0.75 * subject * m : 1.15;
+    const lift = mask ? 0.07 * subject * m : 0;
+    for (let v = 0; v < 256; v++) {
+      let t = lift + (1 - lift) * (1 - Math.pow(1 - v / 255, gain));
+      if (mask) {
+        t -= 0.25 * Math.max(0, t - 0.5) * (1 - m); // 背景亮部略壓
+        t *= 1 - 0.5 * background * (1 - m);
+      }
+      curve[level * 256 + v] = t;
+    }
   }
   const [red, green, blue] = ch;
+  const [coolR, coolG, coolB] = mask ? whiteBalance(data, mask) : [1, 1, 1];
   const warmR = 1 + 0.08 * warmth, warmB = 1 - 0.08 * warmth;
   for (let p = 0; p < n; p++) {
-    const row = mask ? Math.round(mask[p] * 255) * 256 : 0;
-    const r = curve[row + data[p * 4]] * warmR;
-    const g = curve[row + data[p * 4 + 1]];
-    const b = curve[row + data[p * 4 + 2]] * warmB;
-    const y = luma(r, g, b);
-    red[p] = clamp01(y + (r - y) * 1.05);
-    green[p] = clamp01(y + (g - y) * 1.05);
-    blue[p] = clamp01(y + (b - y) * 1.05);
+    const m = mask ? mask[p] : 0;
+    const row = Math.round(m * 255) * 256;
+    const weight = 0.1 + 0.9 * m; // 去黃以人物為主
+    red[p] = clamp01(curve[row + data[p * 4]] * (1 + (coolR - 1) * weight) * warmR);
+    green[p] = clamp01(curve[row + data[p * 4 + 1]] * (1 + (coolG - 1) * weight));
+    blue[p] = clamp01(curve[row + data[p * 4 + 2]] * (1 + (coolB - 1) * weight) * warmB);
   }
 
   // 4：只對人物的膚色區域柔膚，亮度差大（邊緣、五官）處保留
@@ -111,24 +133,13 @@ export function applyFilter(src, mask, params, seed = 1) {
   for (let p = 0; p < n; p++) high[p] = Math.max(0, luma(ch[0][p], ch[1][p], ch[2][p]) - 0.75) * 4;
   const glow = boxBlur(high, w, h, radiusFor(w, h, 0.012));
 
-  // 6–8：暗角、顆粒、依強度混合
-  const cell = radiusFor(w, h, 1 / 1600);
-  const cx = (w - 1) / 2, cy = (h - 1) / 2, corner = cx * cx + cy * cy || 1;
-  const noise = (x, y) => {
-    let t = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041)) | 0;
-    t = Math.imul(t ^ (t >>> 13), 1274126177);
-    return ((t ^ (t >>> 16)) >>> 0) / 4294967295 - 0.5;
-  };
-  for (let y = 0, p = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, p++) {
-      const vignette = 1 - (0.22 * ((x - cx) ** 2 + (y - cy) ** 2)) / corner;
-      const grain = noise((x / cell) | 0, (y / cell) | 0) * 0.03;
-      const g = 0.25 * clamp01(glow[p]);
-      for (let c = 0; c < 3; c++) {
-        const v = clamp01((1 - (1 - ch[c][p]) * (1 - g)) * vignette + grain) * 255;
-        const o = data[p * 4 + c];
-        out[p * 4 + c] = o + (v - o) * strength;
-      }
+  // 6：依強度與原圖混合
+  for (let p = 0; p < n; p++) {
+    const g = 0.1 * clamp01(glow[p]);
+    for (let c = 0; c < 3; c++) {
+      const v = (1 - (1 - ch[c][p]) * (1 - g)) * 255;
+      const o = data[p * 4 + c];
+      out[p * 4 + c] = o + (v - o) * strength;
     }
   }
   return out;

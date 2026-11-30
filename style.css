@@ -8,6 +8,7 @@ h1 { margin: 0; font-size: 1.4rem; }
   border: 0; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; }
 .primary { background: #f4f4f4; color: #111; }
 .button:disabled { opacity: .5; }
+.button[hidden] { display: none; }
 #pick { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .button:focus-within { outline: 3px solid #7ab8ff; }
 #status { min-height: 1.5em; margin: 8px 0; color: #ffd479; }

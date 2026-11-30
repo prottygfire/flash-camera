@@ -1,9 +1,9 @@
 // 只快取本站程式檔；使用者照片不經過這裡。改任何檔案都要改 VERSION。
-const VERSION = 'flash-1bd6d591aa';
+const VERSION = 'flash-f3a0aab6a4';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'filter.js', 'util.js', 'segment.js',
   'manifest.json', 'icon-192.png', 'icon-512.png',
-  'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/selfie_segmenter.tflite',
+  'vendor/mediapipe/vision_bundle.mjs', 'vendor/mediapipe/selfie_multiclass_256x256.tflite',
   'vendor/mediapipe/wasm/vision_wasm_internal.js', 'vendor/mediapipe/wasm/vision_wasm_internal.wasm',
   'vendor/mediapipe/wasm/vision_wasm_nosimd_internal.js', 'vendor/mediapipe/wasm/vision_wasm_nosimd_internal.wasm',
 ];

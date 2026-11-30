@@ -14,12 +14,12 @@
   <main>
     <h1>閃光相機</h1>
     <p class="hint">照片只在這台裝置處理，不會上傳。</p>
-    <label class="button primary">選照片<input id="pick" type="file" accept="image/*"></label>
+    <label class="button primary">選照片（可多選）<input id="pick" type="file" accept="image/*" multiple></label>
     <p id="status" role="status"></p>
     <canvas id="view" width="0" height="0" aria-label="預覽，按住看原圖"></canvas>
     <section id="controls" hidden>
       <p class="hint">按住照片看原圖</p>
-      <label>強度<input id="strength" type="range" min="0" max="100" value="100"></label>
+      <label>閃光強度 <output id="strengthValue">20</output><input id="strength" type="range" min="0" max="100" value="20"></label>
       <details>
         <summary>進階</summary>
         <label>人物亮度<input id="subject" type="range" min="0" max="100" value="50"></label>
@@ -28,6 +28,8 @@
         <label>色溫（冷－暖）<input id="warmth" type="range" min="-100" max="100" value="0"></label>
       </details>
       <button id="save" class="button primary" type="button">存檔</button>
+      <button id="saveAll" class="button primary" type="button" hidden>全部存檔</button>
+      <button id="stop" class="button primary" type="button" hidden>停止</button>
     </section>
   </main>
   <script type="module" src="app.js"></script>

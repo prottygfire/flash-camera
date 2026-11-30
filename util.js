@@ -16,3 +16,30 @@ export function createLatestGuard() {
     return () => ticket === latest;
   };
 }
+
+// 批次輸出檔名：原檔名-flash.jpg；used 記錄本批已用過的名稱
+export function outputName(original, used) {
+  const stem = original.replace(/\.[^.]*$/, '') || 'photo';
+  let name = `${stem}-flash.jpg`;
+  for (let i = 2; used.has(name.toLowerCase()); i++) name = `${stem}-flash-${i}.jpg`;
+  used.add(name.toLowerCase());
+  return name;
+}
+
+export async function runBatch(items, process, { onProgress = () => {}, shouldStop = () => false } = {}) {
+  const result = { done: 0, failed: [], stopped: false };
+  for (let i = 0; i < items.length; i++) {
+    if (shouldStop()) {
+      result.stopped = true;
+      break;
+    }
+    onProgress(i + 1, items.length);
+    try {
+      await process(items[i]);
+      result.done++;
+    } catch {
+      result.failed.push(items[i]);
+    }
+  }
+  return result;
+}

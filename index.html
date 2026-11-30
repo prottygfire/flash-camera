@@ -27,6 +27,12 @@
         <label>柔膚<input id="smooth" type="range" min="0" max="100" value="50"></label>
         <label>色溫（冷－暖）<input id="warmth" type="range" min="-100" max="100" value="0"></label>
       </details>
+      <label>輸出大小
+        <select id="size">
+          <option value="4096">原尺寸（最大長邊 4096）</option>
+          <option value="2048">中尺寸（長邊 2048，快很多）</option>
+        </select>
+      </label>
       <button id="save" class="button primary" type="button">存檔</button>
       <button id="saveAll" class="button primary" type="button" hidden>全部存檔</button>
       <button id="stop" class="button primary" type="button" hidden>停止</button>

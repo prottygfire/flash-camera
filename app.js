@@ -1,8 +1,9 @@
-import { applyFilter, resizeMask, resizeSkin } from './filter.js';
-import { fitWithin, hasPerson, createLatestGuard, outputName, runBatch } from './util.js';
+import { filterImage } from './render.js';
+import { fitWithin, hasPerson, createLatestGuard, outputName, runBatch, concurrencyFor } from './util.js';
+import { buildZip } from './zip.js';
 
 const PREVIEW_MAX = 1600;
-const EXPORT_MAX = 4096;
+const EXPORT_MAX = 4096; // 超過就先縮小，避免手機記憶體不足
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 const ctx = view.getContext('2d');
@@ -37,11 +38,7 @@ function draw(bitmap, width, height) {
   return c.getImageData(0, 0, width, height);
 }
 
-function filtered(image, mask) {
-  const m = mask && resizeMask(mask.mask, mask.width, mask.height, image.width, image.height);
-  const skin = mask && resizeSkin(mask.skin, mask.width, mask.height, image.width, image.height);
-  return new ImageData(applyFilter(image, m, params(), skin), image.width, image.height);
-}
+const filtered = (image, mask) => filterImage(image, mask, params());
 
 function render() {
   if (queued) return;
@@ -92,8 +89,8 @@ async function prepare(file) {
       console.error(error);
       notes.push('人像分離無法載入，只做整體調色');
     }
-    if (size.scaled) notes.push('照片較大，輸出縮為長邊 4096');
-    return { bitmap, preview, mask, size, notes, filtered: null };
+    if (size.scaled) notes.push('照片較大，最大輸出長邊 4096');
+    return { bitmap, preview, mask, notes, filtered: null };
   } catch (error) {
     bitmap.close();
     throw error;
@@ -131,7 +128,7 @@ async function load(files, isLatest) {
     view.height = next.preview.height;
     $('controls').hidden = false;
     $('saveAll').hidden = files.length < 2;
-    $('saveAll').textContent = `全部存檔（${files.length} 張）`;
+    $('saveAll').textContent = `全部存檔（${files.length} 張，ZIP）`;
     say([files.length > 1 ? `已選 ${files.length} 張，設定會套用到全部` : '', ...next.notes].filter(Boolean).join('；'));
     render();
     return;
@@ -139,13 +136,38 @@ async function load(files, isLatest) {
   if (isLatest()) say('這個檔案打不開或太大，請改用較小的 JPG 或 PNG');
 }
 
-async function download({ bitmap, mask, size }, name) {
-  const canvas = document.createElement('canvas');
-  canvas.width = size.width;
-  canvas.height = size.height;
-  canvas.getContext('2d').putImageData(filtered(draw(bitmap, size.width, size.height), mask), 0, 0);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
-  if (!blob) throw new Error('toBlob failed');
+// 背景執行緒池：每個執行緒一次處理一張
+function createPool(size) {
+  const workers = Array.from({ length: size }, () => new Worker('worker.js', { type: 'module' }));
+  const idle = [...workers], waiting = [];
+  const take = () => (idle.length ? Promise.resolve(idle.pop()) : new Promise((r) => waiting.push(r)));
+  const give = (worker) => (waiting.length ? waiting.shift()(worker) : idle.push(worker));
+  return {
+    async run(message, transfer) {
+      const worker = await take();
+      try {
+        return await new Promise((resolve, reject) => {
+          worker.onmessage = ({ data }) => (data.blob ? resolve(data.blob) : reject(new Error(data.error)));
+          worker.onerror = (e) => reject(new Error(e.message));
+          worker.postMessage(message, transfer);
+        });
+      } finally {
+        give(worker);
+      }
+    },
+    close: () => workers.forEach((w) => w.terminate()),
+  };
+}
+
+// 依「輸出大小」選項取出要處理的像素
+function exportImage(bitmap) {
+  const { width, height } = fitWithin(bitmap.width, bitmap.height, Number($('size').value));
+  return draw(bitmap, width, height);
+}
+
+const encode = (pool, image, mask) => pool.run({ image, mask, params: params() }, [image.data.buffer]);
+
+function download(blob, name) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
   link.download = name;
@@ -153,9 +175,15 @@ async function download({ bitmap, mask, size }, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
+const stamp = () => {
+  const t = new Date();
+  const p = (v) => String(v).padStart(2, '0');
+  return `${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}-${p(t.getHours())}${p(t.getMinutes())}${p(t.getSeconds())}`;
+};
+
 // 存檔中不能換照片、改設定
 function lock(on) {
-  for (const id of ['pick', 'save', 'saveAll', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
+  for (const id of ['pick', 'save', 'saveAll', 'size', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
 }
 
 async function save() {
@@ -163,47 +191,68 @@ async function save() {
   lock(true);
   say('處理中…');
   await nextPaint();
+  const pool = createPool(1);
   try {
-    const t = new Date();
-    const p = (v) => String(v).padStart(2, '0');
-    const name = `flash-${t.getFullYear()}${p(t.getMonth() + 1)}${p(t.getDate())}-${p(t.getHours())}${p(t.getMinutes())}${p(t.getSeconds())}.jpg`;
-    await download(photo, name);
+    const name = `flash-${stamp()}.jpg`;
+    download(await encode(pool, exportImage(photo.bitmap), photo.mask), name);
     say(`已存到「下載」：${name}`);
   } catch (error) {
     console.error(error);
     say('存檔失敗，照片可能太大');
   } finally {
+    pool.close();
     lock(false);
   }
 }
 
+// 批次：辨識在主執行緒逐張做，濾鏡分給背景執行緒同時算，最後打包成一個 ZIP
 async function saveAll() {
   const files = batch;
   let stop = false;
   const used = new Set();
+  const results = new Array(files.length);
   let step = '';
   lock(true);
   $('stop').hidden = false;
-  $('stop').onclick = () => { stop = true; say(`${step}　完成這張後停止`); };
+  $('stop').onclick = () => { stop = true; say(`${step}　處理完進行中的就停止`); };
+  const concurrency = concurrencyFor({
+    cores: navigator.hardwareConcurrency,
+    memory: navigator.deviceMemory,
+    mobile: /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent),
+  });
+  const pool = createPool(concurrency);
   try {
-    const result = await runBatch(files, async (file) => {
+    const result = await runBatch(files.map((file, index) => ({ file, index })), async ({ file, index }) => {
+      const name = outputName(file.name, used);
       await nextPaint();
       const item = await prepare(file);
+      let image;
       try {
-        await download(item, outputName(file.name, used));
+        image = exportImage(item.bitmap);
       } finally {
         item.bitmap.close();
       }
-      // 太密集的下載會被瀏覽器丟掉
-      await new Promise((r) => setTimeout(r, 400));
+      results[index] = { name, blob: await encode(pool, image, item.mask) };
     }, {
+      concurrency,
       shouldStop: () => stop,
       onProgress: (i, n) => { step = `處理中 ${i}／${n}`; say(step); },
     });
-    const parts = [`${result.stopped ? '已停止' : '完成'}：存了 ${result.done} 張到「下載」`];
-    if (result.failed.length) parts.push(`失敗 ${result.failed.length} 張：${result.failed.map((f) => f.name).join('、')}`);
+    const done = results.filter(Boolean);
+    const parts = [result.stopped ? '已停止' : '完成'];
+    if (done.length) {
+      say('打包中…');
+      const zipName = `flash-${stamp()}.zip`;
+      download(await buildZip(done), zipName);
+      parts[0] += `：${done.length} 張打包成 ${zipName}，在「下載」`;
+    }
+    if (result.failed.length) parts.push(`失敗 ${result.failed.length} 張：${result.failed.map((f) => f.file.name).join('、')}`);
     say(parts.join('；'));
+  } catch (error) {
+    console.error(error);
+    say('打包失敗，請分批處理');
   } finally {
+    pool.close();
     $('stop').hidden = true;
     lock(false);
   }

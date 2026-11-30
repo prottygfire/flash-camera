@@ -1,0 +1,19 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #111; color: #eee; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 16px; }
+h1 { margin: 0; font-size: 1.4rem; }
+.hint { color: #aaa; margin: 4px 0 12px; font-size: .875rem; }
+.button { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px;
+  border: 0; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; }
+.primary { background: #f4f4f4; color: #111; }
+.button:disabled { opacity: .5; }
+#pick { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.button:focus-within { outline: 3px solid #7ab8ff; }
+#status { min-height: 1.5em; margin: 8px 0; color: #ffd479; }
+#view { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; border-radius: 8px;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+section label { display: block; margin: 12px 0; }
+input[type=range] { display: block; width: 100%; min-height: 36px; }
+summary { min-height: 40px; cursor: pointer; }
+section .button { margin-top: 12px; }

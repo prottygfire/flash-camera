@@ -63,9 +63,20 @@ export function concurrencyFor({ cores, memory, mobile }) {
   return Math.max(1, Math.min(3, Math.floor(cores / 2)));
 }
 
-export async function runBatch(items, process, { onProgress = () => {}, shouldStop = () => false, concurrency = 1 } = {}) {
+export function progressText(loaded, total) {
+  const done = Math.min(loaded, total);
+  const mb = (v) => Math.round(v / 1048576);
+  return `下載中 ${mb(done)}／${mb(total)} MB（${Math.round((100 * done) / total)}%）`;
+}
+
+// 依目前平均速度估剩餘秒數；還沒有完成任何一張時回傳 null
+export function etaSeconds(done, total, elapsedMs) {
+  return done ? Math.round(((elapsedMs / done) * (total - done)) / 1000) : null;
+}
+
+export async function runBatch(items, process, { onProgress = () => {}, onDone = () => {}, shouldStop = () => false, concurrency = 1 } = {}) {
   const result = { done: 0, failed: [], stopped: false };
-  let next = 0;
+  let next = 0, finished = 0;
   const lane = async () => {
     while (next < items.length) {
       if (shouldStop()) {
@@ -80,6 +91,7 @@ export async function runBatch(items, process, { onProgress = () => {}, shouldSt
       } catch {
         result.failed.push(item);
       }
+      onDone(++finished, items.length);
     }
   };
   await Promise.all(Array.from({ length: concurrency }, lane));

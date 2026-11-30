@@ -1,5 +1,6 @@
 import { filterImage } from './render.js';
-import { fitWithin, hasPerson, createLatestGuard, outputName, runBatch, concurrencyFor } from './util.js';
+import { fitWithin, hasPerson, createLatestGuard, outputName, runBatch, concurrencyFor, progressText, etaSeconds } from './util.js';
+import { downloadDepth, createDepthRunner } from './depth.js';
 import { buildZip } from './zip.js';
 
 const PREVIEW_MAX = 1600;
@@ -13,6 +14,7 @@ let photo = null; // { bitmap, preview, mask, size, notes, filtered }
 let batch = []; // 目前選取的檔案
 let segmenterPromise = null;
 let queued = false;
+let depthRunner = null; // 夜景模式開啟後才有
 
 const say = (text) => { $('status').textContent = text; };
 // 讓瀏覽器先把狀態文字畫出來再做重運算
@@ -38,7 +40,9 @@ function draw(bitmap, width, height) {
   return c.getImageData(0, 0, width, height);
 }
 
-const filtered = (image, mask) => filterImage(image, mask, params());
+const filtered = (image, mask, depth) => filterImage(image, mask, params(), depth);
+const night = () => $('night').checked;
+const mobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 
 function render() {
   if (queued) return;
@@ -46,7 +50,7 @@ function render() {
   setTimeout(() => {
     queued = false;
     if (!photo) return;
-    photo.filtered = filtered(photo.preview, photo.mask);
+    photo.filtered = filtered(photo.preview, photo.mask, night() ? photo.depth : null);
     ctx.putImageData(photo.filtered, 0, 0);
   }, 16);
 }
@@ -90,11 +94,18 @@ async function prepare(file) {
       notes.push('人像分離無法載入，只做整體調色');
     }
     if (size.scaled) notes.push('照片較大，最大輸出長邊 4096');
-    return { bitmap, preview, mask, notes, filtered: null };
+    return { bitmap, preview, mask, notes, depth: null, filtered: null };
   } catch (error) {
     bitmap.close();
     throw error;
   }
+}
+
+// 夜景模式需要深度圖，每張照片算一次
+async function ensureDepth(item) {
+  if (item.depth) return;
+  depthRunner ||= createDepthRunner();
+  item.depth = await depthRunner.run(item.preview);
 }
 
 // 載入中不能存檔：換照片會關掉存檔正在用的 bitmap
@@ -119,6 +130,10 @@ async function load(files, isLatest) {
       console.error(error);
       if (!isLatest()) return;
       continue;
+    }
+    if (night() && isLatest()) {
+      say('估算遠近中…');
+      await ensureDepth(next);
     }
     if (!isLatest()) return next.bitmap.close();
     photo?.bitmap.close();
@@ -165,7 +180,7 @@ function exportImage(bitmap) {
   return draw(bitmap, width, height);
 }
 
-const encode = (pool, image, mask) => pool.run({ image, mask, params: params() }, [image.data.buffer]);
+const encode = (pool, image, mask, depth) => pool.run({ image, mask, depth: night() ? depth : null, params: params() }, [image.data.buffer]);
 
 function download(blob, name) {
   const link = document.createElement('a');
@@ -183,7 +198,7 @@ const stamp = () => {
 
 // 存檔中不能換照片、改設定
 function lock(on) {
-  for (const id of ['pick', 'save', 'saveAll', 'size', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
+  for (const id of ['pick', 'save', 'saveAll', 'size', 'night', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
 }
 
 async function save() {
@@ -194,7 +209,8 @@ async function save() {
   const pool = createPool(1);
   try {
     const name = `flash-${stamp()}.jpg`;
-    download(await encode(pool, exportImage(photo.bitmap), photo.mask), name);
+    if (night()) await ensureDepth(photo);
+    download(await encode(pool, exportImage(photo.bitmap), photo.mask, photo.depth), name);
     say(`已存到「下載」：${name}`);
   } catch (error) {
     console.error(error);
@@ -211,15 +227,19 @@ async function saveAll() {
   let stop = false;
   const used = new Set();
   const results = new Array(files.length);
-  let step = '';
+  let finished = 0;
+  const begin = performance.now();
+  const report = (note = '') => {
+    const left = etaSeconds(finished, files.length, performance.now() - begin);
+    $('bar').value = finished / files.length;
+    say(`已完成 ${finished}／${files.length} 張${left === null ? '' : `，預估剩 ${left} 秒`}${note}`);
+  };
   lock(true);
+  $('bar').hidden = false;
+  report();
   $('stop').hidden = false;
-  $('stop').onclick = () => { stop = true; say(`${step}　處理完進行中的就停止`); };
-  const concurrency = concurrencyFor({
-    cores: navigator.hardwareConcurrency,
-    memory: navigator.deviceMemory,
-    mobile: /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent),
-  });
+  $('stop').onclick = () => { stop = true; report('　處理完進行中的就停止'); };
+  const concurrency = concurrencyFor({ cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory, mobile });
   const pool = createPool(concurrency);
   try {
     const result = await runBatch(files.map((file, index) => ({ file, index })), async ({ file, index }) => {
@@ -228,15 +248,16 @@ async function saveAll() {
       const item = await prepare(file);
       let image;
       try {
+        if (night()) await ensureDepth(item);
         image = exportImage(item.bitmap);
       } finally {
         item.bitmap.close();
       }
-      results[index] = { name, blob: await encode(pool, image, item.mask) };
+      results[index] = { name, blob: await encode(pool, image, item.mask, item.depth) };
     }, {
       concurrency,
       shouldStop: () => stop,
-      onProgress: (i, n) => { step = `處理中 ${i}／${n}`; say(step); },
+      onDone: (n) => { finished = n; report(stop ? '　處理完進行中的就停止' : ''); },
     });
     const done = results.filter(Boolean);
     const parts = [result.stopped ? '已停止' : '完成'];
@@ -254,6 +275,7 @@ async function saveAll() {
   } finally {
     pool.close();
     $('stop').hidden = true;
+    $('bar').hidden = true;
     lock(false);
   }
 }
@@ -273,5 +295,73 @@ for (const type of ['pointerup', 'pointercancel', 'pointerleave'])
   view.addEventListener(type, () => photo?.filtered && ctx.putImageData(photo.filtered, 0, 0));
 view.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// 夜景模式：手機太慢，只在電腦顯示
+$('nightRow').hidden = mobile;
+let previousStrength = null;
+$('night').addEventListener('change', async () => {
+  const on = night();
+  if (!on) {
+    if (previousStrength !== null) setStrength(previousStrength);
+    return render();
+  }
+  lock(true);
+  try {
+    $('installBar').hidden = false;
+    await downloadDepth((loaded, total) => {
+      $('installBar').value = loaded / total;
+      $('install').textContent = `夜景模型${progressText(loaded, total)}`;
+    });
+    $('install').textContent = '夜景模型已就緒';
+    $('installBar').hidden = true;
+    if (photo) {
+      say('估算遠近中…');
+      await ensureDepth(photo);
+      say('');
+    }
+    previousStrength = $('strength').value;
+    setStrength(70); // 20 在夜景上太淡
+    render();
+  } catch (error) {
+    console.error(error);
+    $('night').checked = false;
+    $('installBar').hidden = true;
+    $('install').textContent = '夜景模型下載或啟動失敗，請連網路後再試';
+  } finally {
+    lock(false);
+  }
+});
+
+function setStrength(value) {
+  $('strength').value = value;
+  $('strengthValue').textContent = value;
+}
+
+// 首次安裝與改版時的下載進度（由 service worker 回報）
+function watchInstall(registration) {
+  const track = (worker) => {
+    if (!worker) return;
+    worker.addEventListener('statechange', () => {
+      if (worker.state === 'activated' && !$('installBar').hidden) {
+        $('installBar').hidden = true;
+        $('install').textContent = '下載完成，可離線使用';
+      }
+      if (worker.state === 'redundant' && !$('installBar').hidden) {
+        $('installBar').hidden = true;
+        $('install').textContent = '下載沒完成，請連網路後重新整理';
+      }
+    });
+  };
+  track(registration.installing);
+  registration.addEventListener('updatefound', () => track(registration.installing));
+}
+
+navigator.serviceWorker?.addEventListener('message', ({ data }) => {
+  if (data?.type !== 'install-progress') return;
+  $('installBar').hidden = false;
+  $('installBar').value = Math.min(1, data.loaded / data.total);
+  $('install').textContent = progressText(data.loaded, data.total);
+});
+navigator.serviceWorker?.startMessages();
+
 // 離線使用
-navigator.serviceWorker?.register("sw.js").catch((error) => console.error(error));
+navigator.serviceWorker?.register('sw.js').then(watchInstall).catch((error) => console.error(error));

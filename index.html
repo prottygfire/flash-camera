@@ -15,7 +15,11 @@
     <h1>閃光相機</h1>
     <p class="hint">照片只在這台裝置處理，不會上傳。</p>
     <label class="button primary">選照片（可多選）<input id="pick" type="file" accept="image/*" multiple></label>
+    <label id="nightRow" class="check"><input id="night" type="checkbox"> 夜景模式（近亮遠暗，首次需下載約 32 MB，適合夜間遠景）</label>
+    <p id="install" class="hint" role="status"></p>
+    <progress id="installBar" max="1" hidden></progress>
     <p id="status" role="status"></p>
+    <progress id="bar" max="1" hidden></progress>
     <canvas id="view" width="0" height="0" aria-label="預覽，按住看原圖"></canvas>
     <section id="controls" hidden>
       <p class="hint">按住照片看原圖</p>

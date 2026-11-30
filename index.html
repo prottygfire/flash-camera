@@ -23,6 +23,12 @@
     <canvas id="view" width="0" height="0" aria-label="預覽，按住看原圖"></canvas>
     <section id="controls" hidden>
       <p class="hint">按住照片看原圖</p>
+      <label>風格
+        <select id="style">
+          <option value="standard">標準</option>
+          <option value="fill">紅黃燈光（人物補白光，背景保留氣氛）</option>
+        </select>
+      </label>
       <label>閃光強度 <output id="strengthValue">20</output><input id="strength" type="range" min="0" max="100" value="20"></label>
       <details>
         <summary>進階</summary>

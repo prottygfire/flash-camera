@@ -27,6 +27,7 @@ const params = () => ({
   background: $('background').value / 100,
   smooth: $('smooth').value / 100,
   warmth: $('warmth').value / 100,
+  style: $('style').value,
 });
 
 function draw(bitmap, width, height) {
@@ -198,7 +199,7 @@ const stamp = () => {
 
 // 存檔中不能換照片、改設定
 function lock(on) {
-  for (const id of ['pick', 'save', 'saveAll', 'size', 'night', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
+  for (const id of ['pick', 'save', 'saveAll', 'size', 'night', 'style', 'strength', 'subject', 'background', 'smooth', 'warmth']) $(id).disabled = on;
 }
 
 async function save() {
@@ -286,6 +287,7 @@ $('pick').addEventListener('change', (e) => {
   if (files.length) open(files);
 });
 for (const id of ['strength', 'subject', 'background', 'smooth', 'warmth']) $(id).addEventListener('input', render);
+$('style').addEventListener('change', render);
 $('save').addEventListener('click', save);
 $('saveAll').addEventListener('click', saveAll);
 $('strength').addEventListener('input', () => { $('strengthValue').textContent = $('strength').value; });
@@ -301,6 +303,7 @@ let previousStrength = null;
 $('night').addEventListener('change', async () => {
   const on = night();
   if (!on) {
+    $('style').disabled = false;
     if (previousStrength !== null) setStrength(previousStrength);
     return render();
   }
@@ -328,6 +331,7 @@ $('night').addEventListener('change', async () => {
     $('install').textContent = '夜景模型下載或啟動失敗，請連網路後再試';
   } finally {
     lock(false);
+    $('style').disabled = night(); // 夜景模式有自己的打光
   }
 });
 

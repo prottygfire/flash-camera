@@ -213,7 +213,7 @@ function whiteBalance(data, mask, skin) {
 
 // skinMask：模型分出的臉部與身體皮膚；沒有時退回用顏色判斷
 // 只在皮膚的外框內模糊
-function smoothSkin(ch, mask, skin, w, h, smooth) {
+export function smoothSkin(ch, mask, skin, w, h, smooth) {
   let x0 = w, y0 = h, x1 = -1, y1 = -1;
   for (let y = 0, p = 0; y < h; y++)
     for (let x = 0; x < w; x++, p++) {

@@ -49,22 +49,40 @@ function boxBlur(src, w, h, r) {
   return out;
 }
 
-function upscale(mask, mw, mh, w, h, map) {
+// 雙線性放大；欄位索引先查表
+function upsample(src, sw, sh, w, h) {
+  if (sw === w && sh === h) return src;
+  const left = new Int32Array(w), right = new Int32Array(w), tx = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    const f = Math.min(sw - 1, Math.max(0, ((x + 0.5) * sw) / w - 0.5));
+    left[x] = f | 0;
+    right[x] = Math.min(sw - 1, left[x] + 1);
+    tx[x] = f - left[x];
+  }
   const out = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    const fy = Math.min(mh - 1, Math.max(0, ((y + 0.5) * mh) / h - 0.5));
-    const y0 = fy | 0, y1 = Math.min(mh - 1, y0 + 1), ty = fy - y0;
-    for (let x = 0; x < w; x++) {
-      const fx = Math.min(mw - 1, Math.max(0, ((x + 0.5) * mw) / w - 0.5));
-      const x0 = fx | 0, x1 = Math.min(mw - 1, x0 + 1), tx = fx - x0;
-      const top = mask[y0 * mw + x0] * (1 - tx) + mask[y0 * mw + x1] * tx;
-      const bottom = mask[y1 * mw + x0] * (1 - tx) + mask[y1 * mw + x1] * tx;
-      out[y * w + x] = map(top * (1 - ty) + bottom * ty);
+  for (let y = 0, p = 0; y < h; y++) {
+    const f = Math.min(sh - 1, Math.max(0, ((y + 0.5) * sh) / h - 0.5));
+    const y0 = f | 0, ty = f - y0;
+    const top = y0 * sw, bottom = Math.min(sh - 1, y0 + 1) * sw;
+    for (let x = 0; x < w; x++, p++) {
+      const a = src[top + left[x]], b = src[top + right[x]], c = src[bottom + left[x]], d = src[bottom + right[x]];
+      const upper = a + (b - a) * tx[x];
+      out[p] = upper + (c + (d - c) * tx[x] - upper) * ty;
     }
   }
-  const soft = boxBlur(out, w, h, radiusFor(w, h, 0.004));
+  return out;
+}
+
+// 遮罩是平滑資料：最大在長邊 1024 做重映射與羽化，再放大到目標尺寸
+function upscale(mask, mw, mh, w, h, map) {
+  const shrink = Math.min(1, 1024 / Math.max(w, h));
+  const sw = Math.round(w * shrink) || 1, sh = Math.round(h * shrink) || 1;
+  const small = upsample(mask, mw, mh, sw, sh);
+  const mapped = new Float32Array(sw * sh);
+  for (let i = 0; i < mapped.length; i++) mapped[i] = map(small[i]);
+  const soft = boxBlur(mapped, sw, sh, radiusFor(sw, sh, 0.004));
   for (let i = 0; i < soft.length; i++) soft[i] = clamp01(soft[i]);
-  return soft;
+  return upsample(soft, sw, sh, w, h);
 }
 
 // 模型的遮罩偏胖：把轉換帶移到 0.45～0.9，亮背景才不會在輪廓外跟著提亮成白邊
@@ -97,17 +115,25 @@ function baseLuma(data, w, h) {
     b[i] = mean[i] * (1 - a[i]);
   }
   const ma = boxBlur(a, sw, sh, r), mb = boxBlur(b, sw, sh, r);
+  const left = new Int32Array(w), right = new Int32Array(w), tx = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    const f = Math.min(sw - 1, Math.max(0, (x + 0.5) / step - 0.5));
+    left[x] = f | 0;
+    right[x] = Math.min(sw - 1, left[x] + 1);
+    tx[x] = f - left[x];
+  }
   const out = new Float32Array(w * h);
   for (let yPos = 0, p = 0; yPos < h; yPos++) {
     const fy = Math.min(sh - 1, Math.max(0, (yPos + 0.5) / step - 0.5));
-    const y0 = fy | 0, y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
+    const y0 = fy | 0, ty = fy - y0;
+    const top = y0 * sw, bottom = Math.min(sh - 1, y0 + 1) * sw;
     for (let x = 0; x < w; x++, p++) {
-      const fx = Math.min(sw - 1, Math.max(0, (x + 0.5) / step - 0.5));
-      const x0 = fx | 0, x1 = Math.min(sw - 1, x0 + 1), tx = fx - x0;
-      const at = (m) => (m[y0 * sw + x0] * (1 - tx) + m[y0 * sw + x1] * tx) * (1 - ty)
-        + (m[y1 * sw + x0] * (1 - tx) + m[y1 * sw + x1] * tx) * ty;
-      const v = luma(data[p * 4], data[p * 4 + 1], data[p * 4 + 2]) / 255;
-      out[p] = clamp01(at(ma) * v + at(mb));
+      const x0 = top + left[x], x1 = top + right[x], x2 = bottom + left[x], x3 = bottom + right[x], t = tx[x];
+      const au = ma[x0] + (ma[x1] - ma[x0]) * t, bu = mb[x0] + (mb[x1] - mb[x0]) * t;
+      const av = au + (ma[x2] + (ma[x3] - ma[x2]) * t - au) * ty;
+      const bv = bu + (mb[x2] + (mb[x3] - mb[x2]) * t - bu) * ty;
+      const v = av * ((0.299 * data[p * 4] + 0.587 * data[p * 4 + 1] + 0.114 * data[p * 4 + 2]) / 255) + bv;
+      out[p] = v < 0 ? 0 : v > 1 ? 1 : v;
     }
   }
   return out;
@@ -125,15 +151,20 @@ function skinMap(data, mask, w, h) {
 
 // 模型偶爾把暗處的灰色背景認成皮膚：皮膚一定偏暖，中性色不算
 function warmOnly(data, skinMask, w, h) {
-  const out = new Float32Array(skinMask.length);
-  for (let p = 0; p < out.length; p++) {
-    const r = data[p * 4], b = data[p * 4 + 2];
-    out[p] = clamp01(((r - b) / (r || 1) - 0.04) / 0.1);
-  }
+  const step = Math.max(1, Math.ceil(Math.max(w, h) / 600));
+  const sw = Math.ceil(w / step), sh = Math.ceil(h / step);
+  const warm = new Float32Array(sw * sh);
+  for (let j = 0; j < sh; j++)
+    for (let i = 0; i < sw; i++) {
+      const q = (Math.min(h - 1, j * step + (step >> 1)) * w + Math.min(w - 1, i * step + (step >> 1))) * 4;
+      const r = data[q], b = data[q + 2];
+      warm[j * sw + i] = clamp01(((r - b) / (r || 1) - 0.04) / 0.1);
+    }
   // 暖色判定先模糊再套用，避免逐像素跳動造成色塊
-  const soft = boxBlur(out, w, h, radiusFor(w, h, 0.012));
-  for (let p = 0; p < soft.length; p++) soft[p] = clamp01(soft[p] * skinMask[p]);
-  return soft;
+  const soft = upsample(boxBlur(warm, sw, sh, radiusFor(sw, sh, 0.012)), sw, sh, w, h);
+  const out = new Float32Array(w * h);
+  for (let p = 0; p < out.length; p++) out[p] = clamp01(soft[p] * skinMask[p]);
+  return out;
 }
 
 // 自動曝光：求出讓膚色平均亮度到達目標的曲線 1-(1-v)^gamma
@@ -181,6 +212,59 @@ function whiteBalance(data, mask, skin) {
 }
 
 // skinMask：模型分出的臉部與身體皮膚；沒有時退回用顏色判斷
+// 只在皮膚的外框內模糊
+function smoothSkin(ch, mask, skin, w, h, smooth) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0, p = 0; y < h; y++)
+    for (let x = 0; x < w; x++, p++) {
+      if (!mask[p] || skin[p] <= 0.05) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      y1 = y;
+    }
+  if (x1 < 0) return;
+  const r = radiusFor(w, h, 0.004);
+  x0 = Math.max(0, x0 - r); y0 = Math.max(0, y0 - r);
+  x1 = Math.min(w - 1, x1 + r); y1 = Math.min(h - 1, y1 + r);
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  const blur = ch.map((c) => {
+    const crop = new Float32Array(bw * bh);
+    for (let y = 0; y < bh; y++) crop.set(c.subarray((y0 + y) * w + x0, (y0 + y) * w + x0 + bw), y * bw);
+    return boxBlur(crop, bw, bh, r);
+  });
+  const [red, green, blue] = ch;
+  const [br, bg, bb] = blur;
+  for (let y = 0; y < bh; y++)
+    for (let x = 0, p = (y0 + y) * w + x0, q = y * bw; x < bw; x++, p++, q++) {
+      if (!mask[p] || skin[p] <= 0.05) continue;
+      const diff = Math.abs(luma(red[p], green[p], blue[p]) - luma(br[q], bg[q], bb[q]));
+      const k = smooth * mask[p] * clamp01(skin[p]) * Math.max(0, 1 - diff / 0.12);
+      red[p] += (br[q] - red[p]) * k;
+      green[p] += (bg[q] - green[p]) * k;
+      blue[p] += (bb[q] - blue[p]) * k;
+    }
+}
+
+// 高光是低頻效果：以區塊平均縮小後模糊再放大
+function highlightGlow(ch, w, h) {
+  const step = Math.max(1, Math.ceil(Math.max(w, h) / 1024));
+  const sw = Math.ceil(w / step), sh = Math.ceil(h / step);
+  const sum = new Float32Array(sw * sh), count = new Float32Array(sw * sh);
+  const [red, green, blue] = ch;
+  for (let y = 0, p = 0; y < h; y++) {
+    const row = ((y / step) | 0) * sw;
+    for (let x = 0; x < w; x++, p++) {
+      const i = row + ((x / step) | 0);
+      const v = 0.299 * red[p] + 0.587 * green[p] + 0.114 * blue[p] - 0.75;
+      if (v > 0) sum[i] += v * 4;
+      count[i]++;
+    }
+  }
+  for (let i = 0; i < sum.length; i++) sum[i] /= count[i] || 1;
+  return upsample(boxBlur(sum, sw, sh, radiusFor(sw, sh, 0.012)), sw, sh, w, h);
+}
+
 export function applyFilter(src, mask, params, skinMask = null) {
   const { data, width: w, height: h } = src;
   const { strength, subject, background, smooth, warmth } = params;
@@ -230,29 +314,18 @@ export function applyFilter(src, mask, params, skinMask = null) {
   }
 
   // 4：只對人物的膚色區域柔膚，亮度差大（邊緣、五官）處保留
-  if (mask && smooth > 0) {
-    const r = radiusFor(w, h, 0.004);
-    const blur = ch.map((c) => boxBlur(c, w, h, r));
-    for (let p = 0; p < n; p++) {
-      if (!mask[p] || skin[p] <= 0.05) continue;
-      const diff = Math.abs(luma(ch[0][p], ch[1][p], ch[2][p]) - luma(blur[0][p], blur[1][p], blur[2][p]));
-      const k = smooth * mask[p] * clamp01(skin[p]) * Math.max(0, 1 - diff / 0.12);
-      for (let c = 0; c < 3; c++) ch[c][p] += (blur[c][p] - ch[c][p]) * k;
-    }
-  }
+  if (mask && smooth > 0) smoothSkin(ch, mask, skin, w, h, smooth);
 
   // 5：高光柔暈（screen）
-  const high = new Float32Array(n);
-  for (let p = 0; p < n; p++) high[p] = Math.max(0, luma(ch[0][p], ch[1][p], ch[2][p]) - 0.75) * 4;
-  const glow = boxBlur(high, w, h, radiusFor(w, h, 0.012));
+  const glow = highlightGlow(ch, w, h);
 
   // 6：依強度與原圖混合
-  for (let p = 0; p < n; p++) {
-    const g = 0.1 * clamp01(glow[p]);
-    for (let c = 0; c < 3; c++) {
-      const v = (1 - (1 - ch[c][p]) * (1 - g)) * 255;
-      const o = data[p * 4 + c];
-      out[p * 4 + c] = o + (v - o) * strength;
+  for (let c = 0; c < 3; c++) {
+    const channel = ch[c];
+    for (let p = 0, i = c; p < n; p++, i += 4) {
+      const g = glow[p] > 1 ? 0.1 : 0.1 * glow[p];
+      const v = (1 - (1 - channel[p]) * (1 - g)) * 255;
+      out[i] = data[i] + (v - data[i]) * strength;
     }
   }
   return out;
